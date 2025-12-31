@@ -106,6 +106,8 @@ const GameSandbox: React.FC = () => {
   // UI State
   const [gameState, setGameState] = useState<'START' | 'SELECT_POWERUPS' | 'PLAYING' | 'GAMEOVER'>('START');
   const [activeMenu, setActiveMenu] = useState<'NONE' | 'LEADERBOARD' | 'PROFILE'>('NONE');
+  const [isPaused, setIsPaused] = useState(false);
+  
   const [score, setScore] = useState(0);
   const [highScore, setHighScore] = useState(0);
   const [coins, setCoins] = useState(0);
@@ -196,9 +198,19 @@ const GameSandbox: React.FC = () => {
   };
 
   const update = useCallback(() => {
-    if (!canvasRef.current) return;
-    const ctx = canvasRef.current.getContext('2d');
+    if (!canvasRef.current || !containerRef.current) return;
+    const cvs = canvasRef.current;
+    
+    // Auto-Resize Canvas if parent changes (Fixes 0x0 canvas bug)
+    if (cvs.width !== containerRef.current.clientWidth || cvs.height !== containerRef.current.clientHeight) {
+        cvs.width = containerRef.current.clientWidth;
+        cvs.height = containerRef.current.clientHeight;
+    }
+
+    const ctx = cvs.getContext('2d');
     if (!ctx) return;
+
+    if (isPaused) return;
 
     const p = player.current;
     const w = ctx.canvas.width;
@@ -392,16 +404,12 @@ const GameSandbox: React.FC = () => {
        
        let hitDist = 50;
        if (obj.type === 'ice' || obj.type === 'drift') hitDist = 40;
-       // Magnet Collection Radius
        if (hasMagnet && (obj.type === 'coin' || obj.type === 'diamond')) hitDist = 200; 
 
-       // MAGNET ATTRACTION LOGIC
        if (hasMagnet && (obj.type === 'coin' || obj.type === 'diamond')) {
            const distToPlayer = Math.hypot(p.x - obj.x, p.y - objY);
            if (distToPlayer < 400) {
-               // Pull x towards player
                obj.x += (p.x - obj.x) * 0.15;
-               // Visual Y float (simple hack to make them fly)
                if (obj.y > -100) obj.y -= 5;
            }
        }
@@ -410,11 +418,8 @@ const GameSandbox: React.FC = () => {
        
        if (dist < hitDist) {
           if (obj.type === 'coin') {
-             if (hasMagnet && dist > 40) {
-                 obj.collected = true; 
-             } else {
-                 obj.collected = true;
-             }
+             if (hasMagnet && dist > 40) obj.collected = true; 
+             else obj.collected = true;
              setCoins(c => c + 1);
              setScore(s => s + 50);
              audio.playCoin();
@@ -426,7 +431,6 @@ const GameSandbox: React.FC = () => {
              triggerMsg("DIAMOND!");
           } else if (obj.type === 'gift') {
              obj.collected = true;
-             // Random powerup effect
              const randomId = POWERUPS[Math.floor(Math.random() * POWERUPS.length)].id;
              activatePowerup(randomId, false);
           } else if (['penguin', 'eagle', 'snowmobile'].includes(obj.type)) {
@@ -454,12 +458,10 @@ const GameSandbox: React.FC = () => {
              }
           } else if (['rock', 'tree'].includes(obj.type)) {
              if (p.invincible > 0 || hasShield || hasNitro) {
-                 // Smash
                  obj.collected = true;
                  audio.playCrash();
                  return;
              }
-
              if (p.ride !== 'none') {
                 obj.collected = true;
                 audio.playCrash();
@@ -491,11 +493,11 @@ const GameSandbox: React.FC = () => {
     const targetCamY = p.y - h * 0.6;
     camera.current.y += (targetCamY - camera.current.y) * 0.1;
 
-    // View Tilt - FIXED: Stable camera, only subtle shake on speed
+    // View Tilt
     if (containerRef.current) {
         let tilt = 0;
         if (p.grounded && p.vx > BOOST_SPEED) {
-            tilt = (Math.random() - 0.5) * 2; // Speed shake
+            tilt = (Math.random() - 0.5) * 2; 
         }
         containerRef.current.style.transform = `rotate(${tilt}deg) scale(${p.ride === 'eagle' ? 0.95 : 1})`;
     }
@@ -571,7 +573,6 @@ const GameSandbox: React.FC = () => {
              ctx.fillStyle = '#d8b4fe'; ctx.beginPath(); ctx.moveTo(0,-30); ctx.lineTo(15,-15); ctx.lineTo(0,0); ctx.lineTo(-15,-15); ctx.fill();
              ctx.fillStyle = 'rgba(255,255,255,0.5)'; ctx.beginPath(); ctx.moveTo(0,-30); ctx.lineTo(10,-15); ctx.lineTo(0,-5); ctx.fill();
           } else if (obj.type === 'gift') {
-             // Loot Box
              ctx.shadowBlur = 20; ctx.shadowColor = '#fff';
              ctx.fillStyle = '#f43f5e'; ctx.fillRect(-15,-30,30,30);
              ctx.fillStyle = '#facc15'; ctx.fillRect(-5,-30,10,30); ctx.fillRect(-15,-20,30,10);
@@ -614,7 +615,7 @@ const GameSandbox: React.FC = () => {
     ctx.translate(pScrX, pScrY);
     ctx.rotate(p.rot * Math.PI / 180);
 
-    // Player Effects (Shield, etc)
+    // Player Effects
     if (hasShield || hasNitro) {
         ctx.beginPath(); ctx.arc(0, -20, 40, 0, Math.PI*2);
         ctx.fillStyle = hasNitro ? 'rgba(255, 100, 0, 0.3)' : 'rgba(0, 200, 255, 0.3)';
@@ -670,11 +671,11 @@ const GameSandbox: React.FC = () => {
     }
 
     reqRef.current = requestAnimationFrame(update);
-  }, [gameState, activeEffects]);
+  }, [gameState, activeEffects, isPaused]);
 
   // --- Controls ---
   const handleInputStart = () => {
-    if (gameState !== 'PLAYING') return;
+    if (gameState !== 'PLAYING' || isPaused) return;
     input.current.holding = true;
     if (player.current.grounded) {
         player.current.vy = BASE_JUMP_FORCE;
@@ -695,13 +696,19 @@ const GameSandbox: React.FC = () => {
   const startGame = () => {
     audio.init();
     
+    // FIX: Spawn player ON THE GROUND
+    const startY = getTerrainHeight(0);
     player.current = { 
-        x: 0, y: 0, vx: NORMAL_SPEED, vy: 0, rot: 0, 
-        grounded: false, distance: 0, ride: 'none', 
+        x: 0, y: startY, vx: NORMAL_SPEED, vy: 0, rot: 0, 
+        grounded: true, distance: 0, ride: 'none', 
         invincible: 0, totalRot: 0 
     };
+    
+    // FIX: Camera starts at correct Y
+    const h = canvasRef.current?.height || 600;
+    camera.current = { x: 0, y: startY - h * 0.6 };
+
     avalanche.current.x = -600;
-    camera.current = { x: 0, y: 0 };
     gameObjects.current = [];
     setScore(0);
     setCoins(0);
@@ -709,6 +716,7 @@ const GameSandbox: React.FC = () => {
     setMsg(null);
     setCurrentRide('none');
     setActiveEffects({});
+    setIsPaused(false); 
     
     // Copy loadout to available activatables
     setAvailablePowerups([...selectedLoadout]);
@@ -723,16 +731,28 @@ const GameSandbox: React.FC = () => {
     audio.playCrash();
   };
 
+  const quitToHome = () => {
+      setGameState('START');
+      setIsPaused(false);
+      setActiveMenu('NONE');
+  };
+
+  const togglePause = () => {
+      if (gameState !== 'PLAYING') return;
+      setIsPaused(prev => !prev);
+      audio.playClick();
+  };
+
   useEffect(() => {
-    if (gameState === 'PLAYING') {
+    if (gameState === 'PLAYING' && !isPaused) {
        reqRef.current = requestAnimationFrame(update);
     }
     return () => {
        if (reqRef.current) cancelAnimationFrame(reqRef.current);
     };
-  }, [gameState, update]);
+  }, [gameState, update, isPaused]);
 
-  // Resize
+  // Resize - Fixed Initial Size
   useEffect(() => {
      const cvs = canvasRef.current;
      if (cvs && cvs.parentElement) {
@@ -769,7 +789,7 @@ const GameSandbox: React.FC = () => {
        )}
 
        {/* ACTIVE POWERUP BUTTONS (Inventory) */}
-       {gameState === 'PLAYING' && (
+       {gameState === 'PLAYING' && !isPaused && (
            <div className="absolute bottom-6 left-1/2 -translate-x-1/2 flex gap-4 pointer-events-auto z-30">
                {availablePowerups.map(id => {
                    const def = POWERUPS.find(p => p.id === id);
@@ -805,6 +825,16 @@ const GameSandbox: React.FC = () => {
 
        {/* Menu Buttons - High Z-Index to be clickable on Start Screen */}
        <div className="absolute top-4 right-4 flex gap-2 pointer-events-auto z-50">
+          {/* Pause Button (Only in Playing) */}
+          {gameState === 'PLAYING' && !isPaused && (
+             <button 
+                onClick={(e) => { e.stopPropagation(); togglePause(); }}
+                className="w-10 h-10 bg-slate-800/80 backdrop-blur-md rounded-full flex items-center justify-center border border-cyan-500/30 text-white shadow-[0_0_10px_rgba(6,182,212,0.2)] active:scale-90 transition-transform"
+             >
+                <span className="text-sm font-bold">⏸</span>
+             </button>
+          )}
+
           <button 
              onClick={(e) => { e.stopPropagation(); setActiveMenu('LEADERBOARD'); }}
              className="w-10 h-10 bg-slate-800/80 backdrop-blur-md rounded-full flex items-center justify-center border border-cyan-500/30 text-cyan-400 shadow-[0_0_10px_rgba(6,182,212,0.2)] active:scale-90 transition-transform"
@@ -887,6 +917,33 @@ const GameSandbox: React.FC = () => {
            </div>
        )}
 
+       {/* Pause Menu Overlay */}
+       {isPaused && activeMenu === 'NONE' && (
+           <div className="absolute inset-0 bg-slate-950/80 backdrop-blur-md flex flex-col items-center justify-center z-50 animate-in fade-in">
+               <h2 className="text-5xl font-black text-white italic mb-8 drop-shadow-[0_0_10px_#fff]">PAUSED</h2>
+               <div className="flex flex-col gap-4 w-64">
+                   <button 
+                       onClick={(e) => { e.stopPropagation(); togglePause(); }}
+                       className="bg-cyan-500 text-white font-black text-xl py-3 rounded-full shadow-[0_0_15px_rgba(6,182,212,0.5)] active:scale-95 transition-transform"
+                   >
+                       RESUME
+                   </button>
+                   <button 
+                       onClick={(e) => { e.stopPropagation(); startGame(); }}
+                       className="bg-slate-800 text-white font-bold text-lg py-3 rounded-full border border-white/20 active:scale-95 transition-transform hover:bg-slate-700"
+                   >
+                       RESTART
+                   </button>
+                   <button 
+                       onClick={(e) => { e.stopPropagation(); quitToHome(); }}
+                       className="bg-slate-900 text-slate-400 font-bold text-lg py-3 rounded-full border border-white/10 active:scale-95 transition-transform hover:text-white"
+                   >
+                       EXIT TO HOME
+                   </button>
+               </div>
+           </div>
+       )}
+
        {/* Game Over */}
        {gameState === 'GAMEOVER' && activeMenu === 'NONE' && (
           <div className="absolute inset-0 bg-slate-950/95 flex flex-col items-center justify-center z-50 animate-in zoom-in duration-300">
@@ -907,12 +964,12 @@ const GameSandbox: React.FC = () => {
              </div>
              
              <button 
-                onClick={(e) => { e.stopPropagation(); toPowerups(); }}
+                onClick={(e) => { e.stopPropagation(); startGame(); }}
                 className="bg-cyan-500 text-white font-black text-xl px-16 py-4 rounded-full shadow-[0_0_20px_rgba(6,182,212,0.5)] hover:bg-cyan-400 active:scale-95 transition-transform mb-4 border-2 border-white/20"
              >
                 RETRY
              </button>
-             <button onClick={(e)=>{e.stopPropagation(); setGameState('START')}} className="text-slate-500 text-sm font-bold hover:text-white transition-colors">
+             <button onClick={(e)=>{e.stopPropagation(); quitToHome(); }} className="text-slate-500 text-sm font-bold hover:text-white transition-colors py-2 px-4 rounded-full border border-transparent hover:border-slate-700">
                 MAIN MENU
              </button>
           </div>
